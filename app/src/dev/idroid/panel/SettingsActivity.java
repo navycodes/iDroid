@@ -1071,6 +1071,19 @@ public final class SettingsActivity extends Activity {
             indexSetting(R.string.phone_display,
                     "phone screen display resolution 屏幕 显示 分辨率", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
+            indexSetting(R.string.phone_performance,
+                    "performance mode fast smooth low end powervr mtk 2x direct blur 性能 模式 流畅 "
+                            + searchTranslations(R.string.phone_performance_off,
+                                    R.string.phone_performance_balanced,
+                                    R.string.phone_performance_maximum),
+                    Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
+            String performanceTitle = getString(R.string.phone_performance);
+            for (int perfRes : new int[] {R.string.phone_performance_off,
+                    R.string.phone_performance_balanced, R.string.phone_performance_maximum}) {
+                indexOption(getString(perfRes), Page.DISPLAY, performanceTitle,
+                        "performance mode " + searchTranslations(perfRes),
+                        R.drawable.ic_ui_home_display, indigo);
+            }
             indexSetting(R.string.phone_zoom,
                     "zoom points display size resolution 缩放 显示大小 分辨率", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
@@ -1620,7 +1633,10 @@ public final class SettingsActivity extends Activity {
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
             phoneDisplay = display;
+            PhoneDisplay.PerformanceMode perfMode = Gpu.performanceMode(this);
             LinearLayout screen = group(getString(R.string.phone_display));
+            ui.row(screen, getString(R.string.phone_performance), performanceLabel(perfMode),
+                    R.string.phone_performance_help, v -> choosePerformanceMode(prefs, perfMode));
             phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), qualityLabel(display),
@@ -2642,6 +2658,74 @@ public final class SettingsActivity extends Activity {
         return mode.scale == 2 ? label + " · " + getString(R.string.phone_quality_no_clock) : label;
     }
 
+    /** Short label for the currently selected Performance mode. */
+    private String performanceLabel(PhoneDisplay.PerformanceMode mode) {
+        switch (mode) {
+            case BALANCED: {
+                PhoneDisplay fit = Device.phoneDisplay(this, mode.width, mode.scale);
+                return getString(R.string.phone_performance_balanced) + " · " + fit.mode() + " · 60 Hz";
+            }
+            case MAXIMUM: {
+                PhoneDisplay fit = Device.phoneDisplay(this, mode.width, mode.scale);
+                return getString(R.string.phone_performance_maximum) + " · " + fit.mode() + " · 60 Hz";
+            }
+            default:
+                return getString(R.string.phone_performance_off);
+        }
+    }
+
+    private String performanceOptionLabel(PhoneDisplay.PerformanceMode mode) {
+        switch (mode) {
+            case BALANCED: {
+                PhoneDisplay fit = Device.phoneDisplay(this, mode.width, mode.scale);
+                return getString(R.string.phone_performance_balanced) + " · "
+                        + getString(R.string.phone_performance_balanced_detail, fit.mode());
+            }
+            case MAXIMUM: {
+                PhoneDisplay fit = Device.phoneDisplay(this, mode.width, mode.scale);
+                return getString(R.string.phone_performance_maximum) + " · "
+                        + getString(R.string.phone_performance_maximum_detail, fit.mode());
+            }
+            default:
+                return getString(R.string.phone_performance_off) + " · "
+                        + getString(R.string.phone_performance_off_detail);
+        }
+    }
+
+    private void choosePerformanceMode(android.content.SharedPreferences prefs,
+            PhoneDisplay.PerformanceMode current) {
+        PhoneDisplay.PerformanceMode[] modes = PhoneDisplay.PerformanceMode.values();
+        String[] labels = new String[modes.length];
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] == current) checked = i;
+            labels[i] = performanceOptionLabel(modes[i]);
+        }
+        ui.choose(getString(R.string.phone_performance), labels, checked, which -> {
+            PhoneDisplay.PerformanceMode next = modes[which];
+            if (next == current) return;
+            android.content.SharedPreferences.Editor edit = prefs.edit()
+                    .putString(PhoneDisplay.PERFORMANCE, next.id);
+            if (next == PhoneDisplay.PerformanceMode.OFF) {
+                if (prefs.contains(PhoneDisplay.PERF_PREV_WIDTH))
+                    edit.putInt(PhoneDisplay.WIDTH, prefs.getInt(PhoneDisplay.PERF_PREV_WIDTH, 390));
+                if (prefs.contains(PhoneDisplay.PERF_PREV_SCALE))
+                    edit.putInt(PhoneDisplay.SCALE, prefs.getInt(PhoneDisplay.PERF_PREV_SCALE, 3));
+                edit.remove(PhoneDisplay.PERF_PREV_WIDTH).remove(PhoneDisplay.PERF_PREV_SCALE);
+            } else {
+                if (current == PhoneDisplay.PerformanceMode.OFF) {
+                    edit.putInt(PhoneDisplay.PERF_PREV_WIDTH, prefs.getInt(PhoneDisplay.WIDTH, 390));
+                    edit.putInt(PhoneDisplay.PERF_PREV_SCALE, prefs.getInt(PhoneDisplay.SCALE, 3));
+                }
+                edit.putInt(PhoneDisplay.WIDTH, next.width);
+                edit.putInt(PhoneDisplay.SCALE, next.scale);
+            }
+            edit.apply();
+            hint = getString(R.string.phone_next_boot);
+            render();
+        });
+    }
+
     private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
         int[] choices;
         if (zoom) {
@@ -2661,7 +2745,12 @@ public final class SettingsActivity extends Activity {
                     : qualityLabel(Device.phoneDisplay(this, current.requestedWidth, n));
         }
         ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
-            prefs.edit().putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which]).apply();
+            prefs.edit()
+                    .putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which])
+                    .putString(PhoneDisplay.PERFORMANCE, PhoneDisplay.PerformanceMode.OFF.id)
+                    .remove(PhoneDisplay.PERF_PREV_WIDTH)
+                    .remove(PhoneDisplay.PERF_PREV_SCALE)
+                    .apply();
             hint = getString(R.string.phone_next_boot);
             render();
         });

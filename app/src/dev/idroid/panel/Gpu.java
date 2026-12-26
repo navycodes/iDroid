@@ -165,6 +165,17 @@ final class Gpu {
         }
     }
 
+    static PhoneDisplay.PerformanceMode performanceMode(Context c) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
+        try {
+            return PhoneDisplay.PerformanceMode.fromId(prefs.getString(PhoneDisplay.PERFORMANCE, null));
+        } catch (ClassCastException legacyBoolean) {
+            return prefs.getBoolean(PhoneDisplay.PERFORMANCE, false)
+                    ? PhoneDisplay.PerformanceMode.BALANCED
+                    : PhoneDisplay.PerformanceMode.OFF;
+        }
+    }
+
     /** The user's choice to have iOS drawn on the CPU where the GPU cannot draw for it. */
     private static final String CPU_PREF = "cpu_rendering";
 
@@ -241,6 +252,11 @@ final class Gpu {
                 // host's options (-v, --trace: a line for each command buffer), after
                 // the driver's, so that they can change them. Production boots omit -v.
                 List<String> cmd = a.command(libs, host, policy.turnip);
+                // Performance mode presents straight from the GPU host to this app, skipping the
+                // relay hop. Added before gpu-host.args so a line there can override it for a boot.
+                if ((device == Device.PHONE || device == Device.PAD)
+                        && performanceMode(c).directDisplay())
+                    Collections.addAll(cmd, "--env", "IDROID_DISPLAY_DIRECT=1");
                 cmd.addAll(hostFlags(home));
                 PhoneDisplay drawn = a.probe.cpuRendering() ? lighter : display;
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
@@ -282,7 +298,7 @@ final class Gpu {
                     }
                     if (a.probe == Probe.SERVICES)
                         return serviceOptions(home, socket, true, device == Device.PHONE && enableCamera);
-                    List<String> o = options(c, home, socket, device, a, enableCamera);
+                    List<String> o = options(c, home, socket, device, a, probe, enableCamera);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
@@ -799,13 +815,17 @@ final class Gpu {
 
     /** The rendering options shared with scripts/boot-gpu.sh. */
     static void addRenderingEnvironment(List<String> o, Device device, Attempt a) {
+        addRenderingEnvironment(o, device, a, a.probe);
+    }
+
+    static void addRenderingEnvironment(List<String> o, Device device, Attempt a, Probe effective) {
         if (device != Device.MAC) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                     "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
         }
         // Clamp vibrancy before blending into the 8-bit framebuffer (GuestFiles).
         // Otherwise the press highlight turns a light button and its glyph white together.
-        if (device.ios() && (a.probe == Probe.YES || a.probe == Probe.EXPERIMENTAL))
+        if (device.ios() && (effective == Probe.YES || effective == Probe.EXPERIMENTAL))
             Collections.addAll(o, "--system-env", "CA_VIBRANT_CLAMP_LIMIT=1");
         String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
         Collections.addAll(o, "--system-env", rbDisable,
@@ -815,9 +835,10 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
     }
 
-    private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
+    private static List<String> options(Context c, File home, String socket, Device device,
+            Attempt a, Probe effective, boolean enableCamera) {
         List<String> o = serviceOptions(home, socket, false, enableCamera);
-        addRenderingEnvironment(o, device, a);
+        addRenderingEnvironment(o, device, a, effective);
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
@@ -830,8 +851,10 @@ final class Gpu {
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
-        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
-        float allowed = allowedRate(c, device, a.small);
+        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) or in Performance mode so
+        // high-refresh panels do not saturate slower GPUs.
+        boolean cap60 = a.small || (device == Device.PHONE && performanceMode(c).capsRefresh60());
+        float allowed = allowedRate(c, device, cap60);
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));

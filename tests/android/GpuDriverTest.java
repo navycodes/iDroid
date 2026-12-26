@@ -466,6 +466,16 @@ public class GpuDriverTest {
             throw new AssertionError("vibrancy clamp for " + device + "/" + attempt.probe);
     }
 
+    private static void checkVibrancy(Device device, Gpu.Attempt attempt, Gpu.Probe effective,
+                                      boolean expected) {
+        List<String> options = new java.util.ArrayList<>();
+        Gpu.addRenderingEnvironment(options, device, attempt, effective);
+        boolean clamped = java.util.Collections.indexOfSubList(options,
+                Arrays.asList("--system-env", "CA_VIBRANT_CLAMP_LIMIT=1")) >= 0;
+        if (clamped != expected)
+            throw new AssertionError("vibrancy clamp for " + device + "/" + attempt.probe + "/" + effective);
+    }
+
     private static void checkHostIsolation(File log) throws Exception {
         java.util.Set<String> sockets = new java.util.HashSet<>();
         for (boolean probe : new boolean[]{false, true, false, true}) {
@@ -515,11 +525,21 @@ public class GpuDriverTest {
         checkDriverOrder();
         checkRenderBoxGpu();
         Gpu.Attempt system = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
+        Gpu.Attempt panvk = new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+        Gpu.Attempt adaptApps = new Gpu.Attempt(Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS);
         checkVibrancy(Device.PHONE, system, true);
-        checkVibrancy(Device.PAD, new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL), true);
-        checkVibrancy(Device.PHONE, new Gpu.Attempt(Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS), false);
+        checkVibrancy(Device.PAD, panvk, true);
+        checkVibrancy(Device.PHONE, adaptApps, false);
         checkVibrancy(Device.MAC, system, false);
         checkVibrancy(Device.WATCH, system, false);
+        checkVibrancy(Device.PHONE, system, Gpu.Probe.YES, true);
+        checkVibrancy(Device.PAD, panvk, Gpu.Probe.EXPERIMENTAL, true);
+        checkVibrancy(Device.PHONE, adaptApps, Gpu.Probe.APPS, false);
+        // The adapter bridged ordered attachment access: start() promotes the attempt to full
+        // composition, and the clamp follows the effective probe, not the attempt's.
+        checkVibrancy(Device.PHONE, adaptApps, Gpu.Probe.YES, true);
+        checkVibrancy(Device.MAC, system, Gpu.Probe.YES, false);
+        checkVibrancy(Device.WATCH, system, Gpu.Probe.YES, false);
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || !Gpu.Probe.FAILED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

@@ -5,8 +5,53 @@ package dev.idroid.panel;
 final class PhoneDisplay {
     static final String PREFS = "phone-display", WIDTH = "points", SCALE = "scale";
     static final String PIXEL_PERFECT = "pixel-perfect", IMMERSIVE = "immersive";
+    static final String PERFORMANCE = "performance";
+    static final String PERF_PREV_WIDTH = "perf-prev-width", PERF_PREV_SCALE = "perf-prev-scale";
     static final float TALL_MAX = 5f / 2;
     static final int AUTO = -1, IPHONE_14 = -2;
+
+    /** Three-tier performance preset for slower or mid-range phones. */
+    enum PerformanceMode {
+        OFF("off", 0, 0, false, false, false),
+        BALANCED("balanced", AUTO, 2, true, true, true),
+        MAXIMUM("maximum", 320, 2, true, true, true);
+
+        final String id;
+        final int width;
+        final int scale;
+        private final boolean directDisplay;
+        private final boolean capsRefresh60;
+        private final boolean reducesTransparency;
+
+        PerformanceMode(String id, int width, int scale, boolean directDisplay,
+                boolean capsRefresh60, boolean reducesTransparency) {
+            this.id = id;
+            this.width = width;
+            this.scale = scale;
+            this.directDisplay = directDisplay;
+            this.capsRefresh60 = capsRefresh60;
+            this.reducesTransparency = reducesTransparency;
+        }
+
+        boolean active() { return this != OFF; }
+        boolean directDisplay() { return directDisplay; }
+        boolean capsRefresh60() { return capsRefresh60; }
+        boolean reducesTransparency() { return reducesTransparency; }
+
+        int effectiveRefreshLimit(int explicitLimitHz) {
+            if (explicitLimitHz > 0) return explicitLimitHz;
+            return capsRefresh60 ? 60 : 0;
+        }
+
+        static PerformanceMode fromId(String id) {
+            if (id != null) {
+                for (PerformanceMode mode : values()) {
+                    if (mode.id.equalsIgnoreCase(id)) return mode;
+                }
+            }
+            return OFF;
+        }
+    }
     // 360 pt at 3x is 1080 pixels wide: on the many 1080 x 2340 (19.5:9) phones, such as the
     // Galaxy A56, the tall-screen height below makes it exactly the panel's resolution, so iOS
     // draws no more pixels than the screen has. kernel/identity.cpp accepts the same widths.

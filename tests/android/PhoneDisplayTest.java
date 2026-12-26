@@ -5,6 +5,7 @@ public final class PhoneDisplayTest {
     public static void main(String[] args) throws Exception {
         cameraHole();
         navigationBar();
+        performanceMode();
         // A 1488 x 2266 panel fitted in a 2400 x 1080 view spans x = 378..2022.
         // With a portrait surface those edges must both fit inside its 1080 pixels.
         float shortAxis = PhoneDisplay.surfaceScale(2400, 1080);
@@ -297,5 +298,48 @@ public final class PhoneDisplayTest {
                 || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1600, 2400, 764, 30, 836, 102) != null
                 || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1812, 2176, 870, 30, 942, 102) != null)
             throw new AssertionError("no camera hole to line up with");
+    }
+
+    private static void performanceMode() {
+        if (PhoneDisplay.PerformanceMode.fromId(null) != PhoneDisplay.PerformanceMode.OFF
+                || PhoneDisplay.PerformanceMode.fromId("") != PhoneDisplay.PerformanceMode.OFF
+                || PhoneDisplay.PerformanceMode.fromId("off") != PhoneDisplay.PerformanceMode.OFF
+                || PhoneDisplay.PerformanceMode.fromId("balanced") != PhoneDisplay.PerformanceMode.BALANCED
+                || PhoneDisplay.PerformanceMode.fromId("BALANCED") != PhoneDisplay.PerformanceMode.BALANCED
+                || PhoneDisplay.PerformanceMode.fromId("maximum") != PhoneDisplay.PerformanceMode.MAXIMUM
+                || PhoneDisplay.PerformanceMode.fromId("unknown") != PhoneDisplay.PerformanceMode.OFF)
+            throw new AssertionError("PerformanceMode.fromId");
+
+        PhoneDisplay.PerformanceMode off = PhoneDisplay.PerformanceMode.OFF;
+        if (off.active() || off.directDisplay() || off.capsRefresh60() || off.reducesTransparency()
+                || off.effectiveRefreshLimit(0) != 0
+                || off.effectiveRefreshLimit(60) != 60
+                || off.effectiveRefreshLimit(30) != 30)
+            throw new AssertionError("PerformanceMode.OFF flags");
+
+        PhoneDisplay.PerformanceMode balanced = PhoneDisplay.PerformanceMode.BALANCED;
+        if (!balanced.active() || !balanced.directDisplay() || !balanced.capsRefresh60()
+                || !balanced.reducesTransparency()
+                || balanced.effectiveRefreshLimit(0) != 60
+                || balanced.effectiveRefreshLimit(60) != 60
+                || balanced.effectiveRefreshLimit(30) != 30)
+            throw new AssertionError("PerformanceMode.BALANCED flags");
+
+        PhoneDisplay.PerformanceMode maximum = PhoneDisplay.PerformanceMode.MAXIMUM;
+        if (!maximum.active() || !maximum.directDisplay() || !maximum.capsRefresh60()
+                || !maximum.reducesTransparency()
+                || maximum.effectiveRefreshLimit(0) != 60
+                || maximum.effectiveRefreshLimit(60) != 60
+                || maximum.effectiveRefreshLimit(30) != 30)
+            throw new AssertionError("PerformanceMode.MAXIMUM flags");
+
+        PhoneDisplay balancedDisplay = new PhoneDisplay(balanced.width, balanced.scale, false, 1080, 2400);
+        if (!balancedDisplay.spec().equals("780x1732@2") || balancedDisplay.points != 390
+                || balancedDisplay.autoFit() != PhoneDisplay.AutoFit.FITS)
+            throw new AssertionError("balanced display " + balancedDisplay.spec());
+
+        PhoneDisplay maximumDisplay = new PhoneDisplay(maximum.width, maximum.scale, false, 1080, 2400);
+        if (!maximumDisplay.spec().equals("640x1424@2") || maximumDisplay.points != 320)
+            throw new AssertionError("maximum display " + maximumDisplay.spec());
     }
 }
