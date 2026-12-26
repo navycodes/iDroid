@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: KynansDev <kynandevs@gmail.com>
+Date: Sat, 26 Dec 2026 18:46:29 +0700
+Subject: [PATCH] Runtime: serialize dynamic rendering begin and command-pool
+ reset on PowerVR 25.1@6715691
+
+On MediaTek MT6855 / PowerVR B-Series BXM-8-256 (driver 25.1@6715691, driverVersion 0x0066_792b), disassembly of vulkan.mtk.so shows a TOCTOU refcount use-after-free between FreeSubCommand (0x13cb1c) and vkCmdBeginRendering (0x1a0ef0..0x1a18dc): FreeSubCommand decrements the dynamic-rendering render-target cache entry's refcount (+0x654) outside the cache mutex (+0x1480), then locks and frees the RGX_RTDATASET (RGXRemoveRenderTarget) without re-checking the refcount. A concurrent vkCmdBeginRendering can look up the dying entry, bump its refcount 0->1, and record a dangling RGX_RTDATASET that faults with SIGSEGV in RGXKickTA+228 (fault addr 0x8aa1ed07d8) on m2v-submit.
+
+Add DriverBug::DynamicRenderingResetRace for IMAGINATION_PROPRIETARY 0x0066_792b..0x0066_792c, backed by Core::dynamic_rendering_sync (Option<RwLock<()>>). Take a shared read guard across every vkCmdBeginRendering call (keeping parallel recording) and an exclusive write guard around runtime command-pool reset, free, and destroy calls. Update driver_bugs tests and bump RUNTIME_VERSION to 2720.
+
+Upstream-Status: Pending
+Signed-off-by: KynansDev <kynandevs@gmail.com>
+---
+ .../metal2vulkan-runtime/src/blit/samples.rs  |  5 +++-
+ crates/metal2vulkan-runtime/src/device.rs     | 24 +++++++++++++++++++
+ .../metal2vulkan-runtime/src/driver_bugs.rs   | 12 ++++++++++
+ crates/metal2vulkan-runtime/src/floor.rs      |  7 ++++++
+ crates/metal2vulkan-runtime/src/pass.rs       | 11 +++++----
+ crates/metal2vulkan-runtime/src/reaper.rs     |  4 +++-
+ crates/metal2vulkan-runtime/src/record.rs     | 12 ++++++----
+ .../src/render_encoder.rs                     | 20 ++++++++++------
+ crates/metal2vulkan-runtime/src/settle.rs     |  2 +-
+ .../src/tests/driver_bugs.rs                  | 16 +++++++++++++
+ .../src/texture/contents.rs                   |  5 +++-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 12 files changed, 98 insertions(+), 22 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/blit/samples.rs b/crates/metal2vulkan-runtime/src/blit/samples.rs
+index 13f741612f494147b8f46bdf0c2953e55689dc44..fddc33e51f0a72ad33e32031505ed96bb4a007e6 100644
+--- a/crates/metal2vulkan-runtime/src/blit/samples.rs
++++ b/crates/metal2vulkan-runtime/src/blit/samples.rs
+@@ -437,7 +437,10 @@ impl BlitCommandEncoder {
+                             .memory_barriers(&earlier)
+                             .image_memory_barriers(&away),
+                     );
+-                    device.cmd_begin_rendering(command, &info);
++                    {
++                        let _guard = core.begin_rendering_guard();
++                        device.cmd_begin_rendering(command, &info);
++                    }
+                     device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                     // A program's later draw binds its own pipeline again.
+                     building.own_graphics_bound(pipeline);
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 48748ef45d8b94d775b03a009c30ef8e0416ee9a..9677cf15ba3adeb7acbd3978a40e6e2adb5cdae5 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -330,6 +330,9 @@ pub(crate) struct Core {
+     /// Whether `vkTrimCommandPool` may be called to release freed command-pool chunks
+     /// (`floor::DriverBug::TrimCommandPool`).
+     pub(crate) trim_command_pools: bool,
++    /// Shared/exclusive gate serializing `vkCmdBeginRendering` against command-pool reset, free,
++    /// and destroy (`floor::DriverBug::DynamicRenderingResetRace`).
++    pub(crate) dynamic_rendering_sync: Option<std::sync::RwLock<()>>,
+     /// Device creation enabled unified image layouts (`floor::Capabilities::unified_layouts`):
+     /// every image's home is the general layout, and a pass, blit, copy or staging write uses an
+     /// image there with no move ([`home`](Self::home)).
+@@ -1550,6 +1553,9 @@ impl Device {
+                 .contains(&floor::DriverBug::SecondaryInDynamicRendering),
+             trim_command_pools: !(capabilities.driver_bugs)
+                 .contains(&floor::DriverBug::TrimCommandPool),
++            dynamic_rendering_sync: (capabilities.driver_bugs)
++                .contains(&floor::DriverBug::DynamicRenderingResetRace)
++                .then(|| std::sync::RwLock::new(())),
+             unified_layouts: capabilities.unified_layouts,
+             raster_order: capabilities.raster_order,
+             raster_order_all: capabilities.raster_order && arm_proprietary,
+@@ -2764,6 +2770,24 @@ pub(crate) fn enables_digest(
+ }
+ 
+ impl Core {
++    /// Shared guard held across a `vkCmdBeginRendering` call when
++    /// `floor::DriverBug::DynamicRenderingResetRace` applies.
++    pub(crate) fn begin_rendering_guard(&self) -> Option<std::sync::RwLockReadGuard<'_, ()>> {
++        self.dynamic_rendering_sync
++            .as_ref()
++            .map(|lock| lock.read().unwrap_or_else(std::sync::PoisonError::into_inner))
++    }
++
++    /// Runs a command-pool reset, free, or destroy exclusively against `vkCmdBeginRendering` when
++    /// `floor::DriverBug::DynamicRenderingResetRace` applies.
++    pub(crate) fn with_command_pool_reset<T>(&self, f: impl FnOnce() -> T) -> T {
++        let _guard = self
++            .dynamic_rendering_sync
++            .as_ref()
++            .map(|lock| lock.write().unwrap_or_else(std::sync::PoisonError::into_inner));
++        f()
++    }
++
+     /// Lowering and attachment tracking must choose the same source for a colour.
+     pub(crate) fn tile_reads(&self, samples: u32) -> bool {
+         self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index 79ebac0cac65f75ac6870f23641b07b353fea2eb..a356c924535ef99bad882d5fd054883b5a374620 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -104,6 +104,18 @@ const ROWS: &[Row] = rows! {
+         repro: "https://github.com/navycodes/iDroid",
+         dies: "trim_command_pool_bug_range",
+     },
++    // PowerVR B-Series BXM-8-256 driver 25.1@6715691 (0x0066_792b, MediaTek MT6855):
++    // FreeSubCommand (vulkan.mtk.so+0x13cb1c) decrements the dynamic-rendering cache entry's
++    // refcount (+0x654) outside the cache mutex (+0x1480) and frees RGX_RTDATASET without
++    // re-checking after locking, racing with concurrent vkCmdBeginRendering (0x1a0ef0..0x1a18dc)
++    // and crashing in RGXKickTA+228 (SIGSEGV).
++    DriverBug {
++        bug: DriverBug::DynamicRenderingResetRace,
++        driver: vk::DriverId::IMAGINATION_PROPRIETARY,
++        versions: 0x0066_792b..0x0066_792c,
++        repro: "https://github.com/navycodes/iDroid",
++        dies: "dynamic_rendering_reset_race_bug_range",
++    },
+     // AMD's open-source driver (AMDVLK): a `VkPipeline` linked from graphics pipeline libraries
+     // writes the colour of the fragments its fragment shader demoted where the shader needs the
+     // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index a72c79014ff4c5d67b12c93426def879580b8355..f4b35c6f9d784b941d95234a5f4c6f4abec2f90b 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1488,6 +1488,13 @@ pub enum DriverBug {
+     /// subsequent `vkResetCommandPool` to dereference a freed NULL chunk pointer; skip
+     /// `vkTrimCommandPool` in `Recorders::cut_idle`.
+     TrimCommandPool,
++    /// `FreeSubCommand` inside `vkResetCommandPool` / `vkFreeCommandBuffers` /
++    /// `vkDestroyCommandPool` decrements the dynamic-rendering render-target cache entry's
++    /// refcount outside the cache mutex and frees its `RGX_RTDATASET` without re-checking the
++    /// refcount after locking, racing with concurrent `vkCmdBeginRendering` calls and causing a
++    /// use-after-free crash in `RGXKickTA`. Serialize `vkCmdBeginRendering` (shared) against
++    /// command-pool reset, free, and destroy (exclusive).
++    DynamicRenderingResetRace,
+ }
+ 
+ /// No Metal counterpart: one item of the floor that a device lacks.
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 1eeebb4a533ca430d19c61439d7d7cff06531823..a842a59031d14ef86629ec1eb25485008d2bee2e 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1524,19 +1524,19 @@ impl Pass {
+     /// retires; each attachment is in the layout the pass renders it in.
+     pub(crate) unsafe fn begin(
+         &self,
+-        device: &ash::Device,
++        core: &Core,
+         command: vk::CommandBuffer,
+         resumed: bool,
+     ) {
+         if let Some(objects) = &self.objects {
+             // SAFETY: as the caller states.
+-            unsafe { objects.begin(device, command, self, resumed) };
++            unsafe { objects.begin(&core.device, command, self, resumed) };
+             return;
+         }
+         // SAFETY: as the caller states, recording inline.
+         unsafe {
+             self.begin_dynamic(
+-                device,
++                core,
+                 command,
+                 resumed,
+                 vk::RenderingFlags::empty(),
+@@ -1590,7 +1590,7 @@ impl Pass {
+     /// As [`Self::begin`]. A secondary must inherit the pass's formats and sample count.
+     pub(crate) unsafe fn begin_dynamic(
+         &self,
+-        device: &ash::Device,
++        core: &Core,
+         command: vk::CommandBuffer,
+         resumed: bool,
+         flags: vk::RenderingFlags,
+@@ -1659,7 +1659,8 @@ impl Pass {
+         // resolve is a view of one level and the pass's layers of its image, at most the device's
+         // `maxFramebufferLayers` (`Pass::check`), and a depth and a stencil attachment both set are
+         // one view.
+-        unsafe { device.cmd_begin_rendering(command, &info) };
++        let _guard = core.begin_rendering_guard();
++        unsafe { core.device.cmd_begin_rendering(command, &info) };
+     }
+ 
+     /// Ends the pass's rendering in `command`: `vkCmdEndRendering`, or `vkCmdEndRenderPass2` of a
+diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
+index 68fcd12217037bf95378dda88a2b6dc31a9c7c17..a917f06f2a4786f3af2885eb9fc3de7969312c7c 100644
+--- a/crates/metal2vulkan-runtime/src/reaper.rs
++++ b/crates/metal2vulkan-runtime/src/reaper.rs
+@@ -287,7 +287,9 @@ pub(crate) fn free(core: &Core, object: Free) {
+             core.counters.fall(Gauge::Events);
+         }
+         // SAFETY: no command buffer of the pool is pending: its work retired, or never ran.
+-        Free::CommandPool(pool) => unsafe { device.destroy_command_pool(pool, None) },
++        Free::CommandPool(pool) => {
++            core.with_command_pool_reset(|| unsafe { device.destroy_command_pool(pool, None) })
++        }
+         Free::Pipeline(pipeline) => {
+             // SAFETY: every command buffer that used it retired: each kept its state until then.
+             unsafe { device.destroy_pipeline(pipeline, None) };
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index 8ca9bb7f954e39cde4b9b4966b7f90b42f498983..d99f1f3905697e139f02bd8a186236037fed1a53 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -113,7 +113,7 @@ impl Buffers {
+     /// No command buffer of the pool is pending.
+     unsafe fn reset(
+         &mut self,
+-        device: &ash::Device,
++        core: &Core,
+         flags: vk::CommandPoolResetFlags,
+     ) -> Result<(), vk::Result> {
+         self.used = 0;
+@@ -121,7 +121,7 @@ impl Buffers {
+             self.renderings = 0;
+         }
+         // SAFETY: the caller's.
+-        unsafe { device.reset_command_pool(self.pool, flags) }
++        core.with_command_pool_reset(|| unsafe { core.device.reset_command_pool(self.pool, flags) })
+     }
+ 
+     /// Frees the command buffers past the first `keep`. The memory behind them stays with the
+@@ -133,7 +133,9 @@ impl Buffers {
+     unsafe fn keep(&mut self, core: &Core, keep: usize) {
+         if let Some(over @ 1..) = self.buffers.len().checked_sub(keep) {
+             // SAFETY: the caller's: no recording refers to these.
+-            unsafe { (core.device).free_command_buffers(self.pool, &self.buffers[keep..]) };
++            core.with_command_pool_reset(|| unsafe {
++                (core.device).free_command_buffers(self.pool, &self.buffers[keep..])
++            });
+             self.buffers.truncate(keep);
+             self.freed += over;
+             (core.counters).fall_by(Gauge::RecorderCommandBuffers, over as u64);
+@@ -648,14 +650,14 @@ impl Recorders {
+             false => flags,
+         };
+         // SAFETY: no command buffer of the recorder is pending.
+-        let mut reset = unsafe { recorder.primaries.reset(&core.device, primaries) };
++        let mut reset = unsafe { recorder.primaries.reset(core, primaries) };
+         // The secondaries' pool where one was recorded, or where it is to release its memory.
+         if let Some(secondaries) = &mut recorder.secondaries {
+             if reset.is_ok() && (secondaries.used > 0 || !warm) {
+                 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+                 (self.secondary_resets).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                 // SAFETY: as above.
+-                reset = unsafe { secondaries.reset(&core.device, flags) };
++                reset = unsafe { secondaries.reset(core, flags) };
+                 if reset.is_ok() {
+                     // Reuse at most one secondary per cached primary. A single command buffer can
+                     // contain arbitrarily many render encoders. Its burst need not stay in an idle
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c..bf1b6f6fbf8a26ee268d6a9af4d6f6ae17661640 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2416,7 +2416,10 @@ unsafe fn record_ycbcr_rendering(
+     let Some((pipeline, block)) = draw else {
+         // SAFETY: as the caller states. The attachment's load clears it.
+         unsafe {
+-            device.cmd_begin_rendering(command, &info);
++            {
++                let _guard = core.begin_rendering_guard();
++                device.cmd_begin_rendering(command, &info);
++            }
+             device.cmd_end_rendering(command);
+         }
+         building.wrote_memory();
+@@ -2428,7 +2431,10 @@ unsafe fn record_ycbcr_rendering(
+     // SAFETY: the caller's contract; the pipeline is of the device's layout (set 2's where it
+     // reads set 2, which agrees with it up to set 1), its viewport and scissor dynamic.
+     unsafe {
+-        device.cmd_begin_rendering(command, &info);
++        {
++            let _guard = core.begin_rendering_guard();
++            device.cmd_begin_rendering(command, &info);
++        }
+         // Set 1 at the command buffer's first graphics pipeline, as a draw binds it.
+         if first {
+             device.cmd_bind_descriptor_sets(
+@@ -8487,7 +8493,7 @@ impl RenderCommandEncoder {
+                     objects.execute(device, self.command, &self.pass, None, self.discard)
+                 } else {
+                     self.pass.begin_dynamic(
+-                        device,
++                        &self.core,
+                         self.command,
+                         false,
+                         vk::RenderingFlags::empty(),
+@@ -8504,7 +8510,7 @@ impl RenderCommandEncoder {
+             // SAFETY: the command buffer records outside any rendering and keeps each texture
+             // until it retires. The first barrier or a move to the feedback layout placed
+             // each attachment and stand-in in the layout the pass names.
+-            unsafe { self.pass.begin(&self.core.device, self.command, false) };
++            unsafe { self.pass.begin(&self.core, self.command, false) };
+         }
+         // A clear writes its attachment as a colour attachment (vkspec 1.4.366, 8.5, Render Pass
+         // Load Operations). Vulkan orders it before the accesses of the sample "via that attachment
+@@ -8576,7 +8582,7 @@ impl RenderCommandEncoder {
+                 // dynamic pass's attachment formats, view mask and sample count.
+                 unsafe {
+                     self.pass.begin_dynamic(
+-                        device,
++                        &self.core,
+                         primary,
+                         false,
+                         vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS,
+@@ -8591,7 +8597,7 @@ impl RenderCommandEncoder {
+             }
+         } else {
+             // SAFETY: the same primary, recording inline. Commit will report the failed end.
+-            unsafe { self.pass.begin(device, primary, false) };
++            unsafe { self.pass.begin(&self.core, primary, false) };
+         }
+         // A resume records inline. Executing the secondary left the primary's state undefined.
+         self.inputs_bound = false;
+@@ -8672,7 +8678,7 @@ impl RenderCommandEncoder {
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
+         // barriers of its own.
+-        unsafe { self.pass.begin(&core.device, self.command, true) };
++        unsafe { self.pass.begin(core, self.command, true) };
+         self.unflagged = 0;
+         self.in_place_first_pending = true;
+         self.wrote = false;
+diff --git a/crates/metal2vulkan-runtime/src/settle.rs b/crates/metal2vulkan-runtime/src/settle.rs
+index 3ade1c57033489eb0592e2c3e22ebaec5604590c..ee6b89791b026135afd9cdcd6087f108d283e4a1 100644
+--- a/crates/metal2vulkan-runtime/src/settle.rs
++++ b/crates/metal2vulkan-runtime/src/settle.rs
+@@ -261,7 +261,7 @@ impl Own {
+             }),
+             Err(error) => {
+                 // SAFETY: nothing was submitted from the pool.
+-                unsafe { device.destroy_command_pool(pool, None) };
++                core.with_command_pool_reset(|| unsafe { device.destroy_command_pool(pool, None) });
+                 Err(error)
+             }
+         }
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 471c18657f8395475370147c0252e6cc74d9f168..c11876b7d43b96bf442e44c1bedda7e0c070325a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -43,6 +43,21 @@ fn trim_command_pool_bug_range() {
+     ));
+ }
+ 
++#[test]
++fn dynamic_rendering_reset_race_bug_range() {
++    let driver = vk::DriverId::IMAGINATION_PROPRIETARY;
++    let affected = |id, version| {
++        applying_to(id, version, b"").contains(&DriverBug::DynamicRenderingResetRace)
++    };
++    assert!(!affected(driver, 0x0066_792a));
++    assert!(affected(driver, 0x0066_792b));
++    assert!(!affected(driver, 0x0066_792c));
++    assert!(!affected(
++        vk::DriverId::IMAGINATION_OPEN_SOURCE_MESA,
++        0x0066_792b
++    ));
++}
++
+ #[test]
+ fn multisample_tile_read_bug_range() {
+     let driver = vk::DriverId::IMAGINATION_PROPRIETARY;
+@@ -134,6 +149,7 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+         vk::DriverId::IMAGINATION_PROPRIETARY if version == 0x0066_792b => &[
+             DriverBug::SecondaryInDynamicRendering,
+             DriverBug::TrimCommandPool,
++            DriverBug::DynamicRenderingResetRace,
+         ],
+         vk::DriverId::IMAGINATION_PROPRIETARY
+             if (0x0066_792c..0x006a_5136).contains(&version) =>
+diff --git a/crates/metal2vulkan-runtime/src/texture/contents.rs b/crates/metal2vulkan-runtime/src/texture/contents.rs
+index 09864eb7697f013ae01b8b59dcb81d16a6b95cde..bb77b2fdc82e8c0ab4990a6537de3be3b454e9c3 100644
+--- a/crates/metal2vulkan-runtime/src/texture/contents.rs
++++ b/crates/metal2vulkan-runtime/src/texture/contents.rs
+@@ -1323,7 +1323,10 @@ impl Texture {
+                             .image_memory_barriers(back),
+                     );
+                 }
+-                device.cmd_begin_rendering(command, &info);
++                {
++                    let _guard = core.begin_rendering_guard();
++                    device.cmd_begin_rendering(command, &info);
++                }
+                 device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                 device.cmd_set_viewport(command, 0, &[viewport]);
+                 device.cmd_set_scissor(command, 0, &[area]);
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 508f2f3a3d68cd3b18ab2af3106f7ebc58419999..f45e395c9cba0082271c0300f4af7217982372f0 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2719;
++pub const RUNTIME_VERSION: u32 = 2720;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
