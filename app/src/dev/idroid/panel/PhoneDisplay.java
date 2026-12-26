@@ -12,9 +12,9 @@ final class PhoneDisplay {
 
     /** Three-tier performance preset for slower or mid-range phones. */
     enum PerformanceMode {
-        OFF("off", 0, 0, false, false, false),
-        BALANCED("balanced", AUTO, 2, true, true, true),
-        MAXIMUM("maximum", 320, 2, true, true, true);
+        OFF("off", 0, 0, false, false, false, false, false),
+        BALANCED("balanced", AUTO, 2, true, true, true, false, true),
+        MAXIMUM("maximum", 320, 2, true, true, true, true, true);
 
         final String id;
         final int width;
@@ -22,21 +22,28 @@ final class PhoneDisplay {
         private final boolean directDisplay;
         private final boolean capsRefresh60;
         private final boolean reducesTransparency;
+        private final boolean reducesMotion;
+        private final boolean disablesCarPlay;
 
         PerformanceMode(String id, int width, int scale, boolean directDisplay,
-                boolean capsRefresh60, boolean reducesTransparency) {
+                boolean capsRefresh60, boolean reducesTransparency, boolean reducesMotion,
+                boolean disablesCarPlay) {
             this.id = id;
             this.width = width;
             this.scale = scale;
             this.directDisplay = directDisplay;
             this.capsRefresh60 = capsRefresh60;
             this.reducesTransparency = reducesTransparency;
+            this.reducesMotion = reducesMotion;
+            this.disablesCarPlay = disablesCarPlay;
         }
 
         boolean active() { return this != OFF; }
         boolean directDisplay() { return directDisplay; }
         boolean capsRefresh60() { return capsRefresh60; }
         boolean reducesTransparency() { return reducesTransparency; }
+        boolean reducesMotion() { return reducesMotion; }
+        boolean disablesCarPlay() { return disablesCarPlay; }
 
         int effectiveRefreshLimit(int explicitLimitHz) {
             if (explicitLimitHz > 0) return explicitLimitHz;

@@ -28,6 +28,10 @@ final class Locales {
     private Locales() { }
 
     static void apply(Context c, File root) {
+        apply(c, root, false);
+    }
+
+    static void apply(Context c, File root, boolean forceReduceMotion) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         Context host = host(c);
@@ -78,7 +82,7 @@ final class Locales {
             case UiModeManager.MODE_NIGHT_NO: cmd.add("no"); break;
             default: cmd.add("auto"); break;  // MODE_NIGHT_AUTO, MODE_NIGHT_CUSTOM
         }
-        accessibility(host, cmd);
+        accessibility(host, cmd, forceReduceMotion);
         run(cmd, ProcessBuilder.Redirect.to(new File(root.getParentFile(), "fwprep-locale.log")));
     }
 
@@ -138,13 +142,13 @@ final class Locales {
      * Android's font size, "Remove animations" (or animations scaled to off) and bold text, as
      * iOS's Text Size, Reduce Motion and Bold Text.
      */
-    private static void accessibility(Context c, List<String> cmd) {
+    private static void accessibility(Context c, List<String> cmd, boolean forceReduceMotion) {
         cmd.add("-textsize");
         cmd.add(textSize(c.getResources().getConfiguration().fontScale));
         android.content.ContentResolver cr = c.getContentResolver();
         float animations = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
         cmd.add("-reducemotion");
-        cmd.add(animations == 0f ? "yes" : "no");
+        cmd.add(forceReduceMotion || animations == 0f ? "yes" : "no");
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             int weight = c.getResources().getConfiguration().fontWeightAdjustment;
             if (weight != Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) {

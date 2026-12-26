@@ -11,8 +11,8 @@
     <string name="phone_performance_balanced">Balanced</string>
     <string name="phone_performance_balanced_detail">Auto 2× (%1$s) · 60 Hz cap · direct display · reduced blur</string>
     <string name="phone_performance_maximum">Maximum</string>
-    <string name="phone_performance_maximum_detail">Compact 320 pt 2× (%1$s) · 60 Hz cap · direct display · reduced blur</string>
-    <string name="phone_performance_help">For mid-range or slower GPUs: lowers render resolution to 2×, skips the display relay hop, caps Auto refresh at 60 Hz, and enables iOS Reduce Transparency. Restores your previous interface size and rendering quality when turned off. Applies at the next iPhone boot.</string>
+    <string name="phone_performance_maximum_detail">Compact 320 pt 2× (%1$s) · 60 Hz cap · direct display · reduced blur &amp; motion</string>
+    <string name="phone_performance_help">For mid-range or slower GPUs: lowers render resolution to 2×, skips the display relay hop, caps Auto refresh at 60 Hz, enables iOS Reduce Transparency (and Reduce Motion in Maximum), and disables background wireless CarPlay. Restores your previous interface size and rendering quality when turned off. Applies at the next iPhone boot.</string>
     <string name="phone_immersive">Immersive</string>
     <string name="phone_immersive_detail">Gives the iPhone layout more vertical room on phones taller than 21:9, up to 22.5:9, so the picture keeps its shape and fills the screen instead of leaving black bars. The iPhone 14 interface-size preset stays 390 × 844 pt, so that choice can still leave bars. Applies at the next iPhone boot. Pixel-perfect display still centers the picture at 1:1 and can leave black bars.</string>
     <string name="phone_pixel_perfect">Pixel-perfect display</string>

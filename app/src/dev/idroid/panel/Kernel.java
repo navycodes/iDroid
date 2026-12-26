@@ -171,7 +171,11 @@ final class Kernel {
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         // Before the options below are taken out: any kernel option makes this a custom boot.
         boolean customArgs = !extra.isEmpty();
+        PhoneDisplay.PerformanceMode perfMode = device == Device.PHONE
+                ? Gpu.performanceMode(c) : PhoneDisplay.PerformanceMode.OFF;
+        boolean explicitCarPlay = extra.contains("--carplay") || extra.contains("--carplay-bluetooth");
         BootStats.CarPlayMode carPlay = BootStats.takeCarPlay(extra);
+        if (perfMode.disablesCarPlay() && !explicitCarPlay) carPlay = BootStats.CarPlayMode.OFF;
         if (device != Device.PHONE) extra = BootStats.withoutPhonePackageFlags(extra);
         java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
         String customSerial = serial(c);
@@ -259,7 +263,7 @@ final class Kernel {
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
             GuestFiles.install(c, root, camera, sileoSetting, islandFill, lockScreen);
             syncAppliedSerial(home, bootSerial);
-            if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
+            if (device.ios()) Locales.apply(c, root, perfMode.reducesMotion());  // Android's languages, region, clock format
         };
         java.util.List<String> gpu;
         if (safe) {
@@ -388,9 +392,7 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
-        boolean perfReduceTransparency = device == Device.PHONE
-                && Gpu.performanceMode(c).reducesTransparency();
-        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay || perfReduceTransparency);
+        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay || perfMode.reducesTransparency());
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended

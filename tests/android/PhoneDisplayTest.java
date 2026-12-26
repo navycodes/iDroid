@@ -312,6 +312,7 @@ public final class PhoneDisplayTest {
 
         PhoneDisplay.PerformanceMode off = PhoneDisplay.PerformanceMode.OFF;
         if (off.active() || off.directDisplay() || off.capsRefresh60() || off.reducesTransparency()
+                || off.reducesMotion() || off.disablesCarPlay()
                 || off.effectiveRefreshLimit(0) != 0
                 || off.effectiveRefreshLimit(60) != 60
                 || off.effectiveRefreshLimit(30) != 30)
@@ -319,7 +320,8 @@ public final class PhoneDisplayTest {
 
         PhoneDisplay.PerformanceMode balanced = PhoneDisplay.PerformanceMode.BALANCED;
         if (!balanced.active() || !balanced.directDisplay() || !balanced.capsRefresh60()
-                || !balanced.reducesTransparency()
+                || !balanced.reducesTransparency() || balanced.reducesMotion()
+                || !balanced.disablesCarPlay()
                 || balanced.effectiveRefreshLimit(0) != 60
                 || balanced.effectiveRefreshLimit(60) != 60
                 || balanced.effectiveRefreshLimit(30) != 30)
@@ -327,7 +329,8 @@ public final class PhoneDisplayTest {
 
         PhoneDisplay.PerformanceMode maximum = PhoneDisplay.PerformanceMode.MAXIMUM;
         if (!maximum.active() || !maximum.directDisplay() || !maximum.capsRefresh60()
-                || !maximum.reducesTransparency()
+                || !maximum.reducesTransparency() || !maximum.reducesMotion()
+                || !maximum.disablesCarPlay()
                 || maximum.effectiveRefreshLimit(0) != 60
                 || maximum.effectiveRefreshLimit(60) != 60
                 || maximum.effectiveRefreshLimit(30) != 30)
